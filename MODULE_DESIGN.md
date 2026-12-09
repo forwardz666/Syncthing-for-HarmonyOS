@@ -39,23 +39,30 @@ This document describes the current module layout and API 20 responsibilities.
 
 | File | Responsibility | Notes |
 |---|---|---|
-| `service/Constants.ets` | Preference keys, REST constants, paths, defaults | Ported from Android concepts |
+| `service/Constants.ets` | Preference keys, REST constants, defaults | Only members actually referenced by app code |
 | `service/SyncthingService.ets` | Top-level runtime owner | Starts core, polling, events, and run conditions |
-| `service/SyncthingProcessManager.ets` | Go core lifecycle | Starts NAPI core, waits for REST health, handles async core file installation |
+| `service/SyncthingProcessManager.ets` | Go core lifecycle | Starts NAPI core, waits for REST health, graceful shutdown |
 | `service/EventProcessor.ets` | Syncthing event polling | Polls `/rest/events` and emits app events |
 | `service/RunConditionMonitor.ets` | Run-condition evaluation | Uses `@kit.NetworkKit` and `@kit.BasicServicesKit`; network, power source, and battery saver checks are syscap guarded |
-| `service/BackgroundSyncManager.ets` | Continuous background task wrapper | Guards background APIs by syscap and records diagnostics |
+| `service/BackgroundSyncManager.ets` | Continuous background task wrapper | `taskKeeping` mode; guards background APIs by syscap and records diagnostics |
 | `service/NotificationManager.ets` | App info/error notifications | System continuous-task notification is preferred for background sync |
 | `service/BackgroundDiagnostics.ets` | Diagnostic event log | Uses `@kit.CoreFileKit` |
+| `service/FolderPermission.ets` | Public-directory user grants | Download/Documents directory runtime permissions |
+| `service/PublicFolderGrant.ets` | Unified sync container | Resolves `<root>/Syncthing`, picker fallback, re-auth recovery |
+| `service/WorkSchedulerManager.ets` | Delayed-task fallback | Periodic `SyncWatchExt` probe when the process is gone |
 
-## File Sync Limitation
+## File Sync
 
-The current product module set intentionally supports app-sandbox folder sync only. Public folder, Gallery folder, generic picker folder, and mirror modules have been removed from the runtime baseline.
+Every sync folder lives under the unified container `<root>/Syncthing/<folderId>`, where `<root>` is resolved in this order:
+
+1. `Environment.getUserDownloadDir()` — Tablet/PC/2in1 with the `FolderObtain` syscap (needs the Download user grant).
+2. A previously persisted FOLDER-picker grant that is still readable.
+3. A fresh FOLDER-picker selection — phone-class devices.
 
 | Requirement | Status | Blocking point |
 |---|---|---|
-| Sync `/data/storage/el2/base/files/<folder-id>` | Implemented | Syncthing can scan this path directly |
-| Sync a user-selected public directory | Not implemented | Folder picker did not return a usable directory URI on the test phone, and the Go core cannot scan URI paths |
+| Sync `<root>/Syncthing/<id>` on Tablet/PC/2in1 | Implemented | Direct POSIX access after the Download grant |
+| Sync a user-selected public directory on phones | Implemented, may need re-pick after restart | Folder-picker grant is session-scoped on some images (`persistPermission` rejected with 13900001) |
 | Sync a real Gallery directory tree | Not implemented | `photoAccessHelper` exposes albums/assets, not nested directory creation |
 | Avoid duplicate storage while syncing public files | Not implemented | Requires direct POSIX access or a full Syncthing filesystem backend |
 
@@ -69,24 +76,21 @@ The following prototype modules were removed because they did not satisfy the re
 | `FolderMirrorService.ets` | Recursive import/export between URI folders and sandbox paths | Duplicated storage and could not create a real Gallery tree |
 | `FolderMirrorScheduler.ets` | Periodically ran mirror passes while the core was active | Depended on removed mirror service |
 
-Folder UI now exposes App Storage as the supported path and shows public folder actions as unsupported.
-
 ## Pages
 
 | File | Responsibility |
 |---|---|
 | `pages/Index.ets` | Startup/loading and first-run routing |
 | `pages/FirstStartPage.ets` | First-run wizard |
-| `pages/MainPage.ets` | Main tab shell for Devices, Folders, Status |
+| `pages/MainPage.ets` | Main tab shell for Devices, Folders, Status plus the re-auth banner |
 | `pages/DeviceListPage.ets` | Tab child component listing configured remote devices |
 | `pages/FolderListPage.ets` | Tab child component listing configured folders and status |
 | `pages/StatusPage.ets` | Core health, local ID, connections, pending items, logs, feature status |
 | `pages/DeviceDetailPage.ets` | Add/edit device, QR scan pairing, folder sharing |
-| `pages/FolderDetailPage.ets` | Add/edit folder, path selection, sharing, versioning, rescan |
+| `pages/FolderDetailPage.ets` | Add/edit folder, unified path display, sharing, versioning, rescan |
 | `pages/SettingsPage.ets` | App settings and Syncthing options |
 | `pages/SyncConditionsPage.ets` | Background sync and run-condition controls |
-| `pages/SandboxViewPage.ets` | App sandbox file viewer |
-| `pages/WebGuiPage.ets` | Embedded Syncthing Web GUI |
+| `pages/WebGuiPage.ets` | Embedded Syncthing Web GUI, loaded with the local API key |
 | `pages/RecentChangesPage.ets` | Recent file changes from events |
 | `pages/LogPage.ets` | Syncthing/system log view |
 
@@ -99,7 +103,6 @@ Folder UI now exposes App Storage as the supported path and shows public folder 
 - `pages/Index`
 - `pages/MainPage`
 - `pages/FirstStartPage`
-- `pages/SandboxViewPage`
 - `pages/SyncConditionsPage`
 - `pages/DeviceDetailPage`
 - `pages/FolderDetailPage`

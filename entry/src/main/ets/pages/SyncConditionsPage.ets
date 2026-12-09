@@ -36,7 +36,7 @@ struct SyncConditionsPage {
 
   aboutToAppear(): void {
     Logger.i(TAG, 'SyncConditionsPage appearing');
-    this.loadConditions();
+    this.loadConditions().then(() => this.ensureRuntimeMatchesPreference());
   }
 
   build() {
@@ -369,6 +369,18 @@ struct SyncConditionsPage {
       })
   }
 
+  /**
+   * Reflects what the user asked for AND what is actually running.
+   *
+   * The switch used to read only the persisted flag, while the runtime
+   * `enabled` state lives in `BackgroundSyncManager` and is lost whenever the
+   * process is recreated. After a process restart the persisted flag was still
+   * true but the manager was not running, so the switch appeared "off" and the
+   * user had to toggle it again — which is exactly the reported symptom.
+   *
+   * Now the page restores the runtime from the persisted flag on entry (see
+   * `ensureRuntimeMatchesPreference`) and the switch shows the live state.
+   */
   private async loadConditions(): Promise<void> {
     this.isLoading = true;
     try {
@@ -393,6 +405,34 @@ struct SyncConditionsPage {
       this.statusText = L10n.t('app.string.conditions_load_failed');
     } finally {
       this.isLoading = false;
+    }
+  }
+
+  /**
+   * Reconciles the runtime with the persisted flag.
+   *
+   * When the flag is on but the manager is not running (process was killed, or
+   * the core was restarted), background sync is re-enabled automatically. This
+   * makes the setting survive restarts instead of silently appearing off.
+   */
+  private async ensureRuntimeMatchesPreference(): Promise<void> {
+    const manager = ServiceLocator.get<BackgroundSyncManager>(SERVICE_NAMES.BACKGROUND_SYNC_MANAGER);
+    if (manager === undefined) {
+      return;
+    }
+    if (this.alwaysRunInBackground && !manager.isEnabled()) {
+      Logger.i(TAG, 'Background sync flag is on but not running; restoring it');
+      this.statusText = L10n.t('app.string.starting_background_sync');
+      const ok = await manager.enable(false);
+      this.alwaysRunInBackground = ok ? true : this.alwaysRunInBackground;
+      if (ok) {
+        this.statusText = L10n.t('app.string.background_sync_saved');
+      } else {
+        // Leave the persisted flag untouched: the user asked for it and a
+        // transient failure should not silently cancel the setting.
+        Logger.w(TAG, `Restore failed: ${manager.getLastError()}`);
+        this.statusText = L10n.fmt('app.string.background_sync_failed', manager.getLastError());
+      }
     }
   }
 
@@ -431,8 +471,11 @@ struct SyncConditionsPage {
         this.statusText = L10n.t('app.string.background_sync_stopped');
       }
     } catch (err) {
+      // Roll the switch back to what is actually running, but do NOT rewrite the
+      // persisted flag. The user's intent is stored; a transient failure (core
+      // still starting, system task rejected) should not permanently cancel it.
+      // `ensureRuntimeMatchesPreference` will retry on the next entry.
       this.alwaysRunInBackground = previous;
-      await this.preferencesManager.putBoolean(Constants.PREF_START_SERVICE_ON_BOOT, previous);
       Logger.e(TAG, `Failed to change background sync: ${JSON.stringify(err)}`);
       this.statusText = L10n.fmt('app.string.background_sync_failed', JSON.stringify(err));
     }

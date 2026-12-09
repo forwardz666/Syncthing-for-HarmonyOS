@@ -668,10 +668,11 @@ struct DeviceDetailPage {
     for (let i = 0; i < this.folders.length; i++) {
       const folder = this.folders[i];
       const share = new FolderShareState();
-      share.folderId = folder.id;
-      share.label = folder.label;
-      for (let j = 0; j < folder.devices.length; j++) {
-        const folderDevice = folder.devices[j];
+      share.folderId = folder.id === undefined ? '' : folder.id;
+      share.label = folder.label === undefined ? '' : folder.label;
+      const folderDevices = folder.devices === undefined ? [] : folder.devices;
+      for (let j = 0; j < folderDevices.length; j++) {
+        const folderDevice = folderDevices[j];
         if (this.getFolderDeviceId(folderDevice) === this.deviceId) {
           share.shared = true;
           share.encryptionPassword = folderDevice.encryptionPassword;
@@ -829,13 +830,26 @@ struct DeviceDetailPage {
 
   private applyDevice(device: Device): void {
     this.deviceId = this.getDeviceId(device);
-    this.name = device.name;
-    this.addresses = this.formatAddresses(device.addresses);
-    this.compression = device.compression || 'metadata';
-    this.introducer = device.introducer;
-    this.autoAcceptFolders = device.autoAcceptFolders;
-    this.paused = device.paused;
-    this.untrusted = device.untrusted;
+    this.name = device.name === undefined ? '' : device.name;
+    this.addresses = this.formatAddresses(this.normalizeAddresses(device.addresses));
+    // Defensive: the REST config may omit optional fields (older core, partial
+    // payload). Only an explicit `true` turns a switch on; missing/undefined
+    // must fall back to the safe default, otherwise switches like
+    // "暂停设备" appear enabled on every launch.
+    this.compression = device.compression === undefined || device.compression.length === 0
+      ? 'metadata'
+      : device.compression;
+    this.introducer = device.introducer === true;
+    this.autoAcceptFolders = device.autoAcceptFolders === true;
+    this.paused = device.paused === true;
+    this.untrusted = device.untrusted === true;
+  }
+
+  private normalizeAddresses(addresses: string[]): string[] {
+    if (addresses === undefined || addresses === null) {
+      return [];
+    }
+    return addresses;
   }
 
   private findDevice(devices: Device[], deviceId: string): Device | null {

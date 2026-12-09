@@ -128,11 +128,11 @@ export struct StatusPage {
   }
 
   private handleWheel(event: AxisEvent): void {
-    if (!event.hasAxis(AxisType.VERTICAL_AXIS)) {
-      return;
-    }
+    // Use getVerticalAxisValue (API 17) instead of hasAxis (API 22): a zero delta
+    // already means "no vertical movement", so the axis probe is unnecessary and
+    // keeping it would force compatibleSdkVersion up to 22 for no benefit.
     const delta = event.getVerticalAxisValue();
-    if (delta === undefined || delta === 0) {
+    if (delta === 0) {
       return;
     }
     if (!this.isScrollAtTop()) {
@@ -682,6 +682,11 @@ export struct StatusPage {
       Row({ space: 8 }) {
         this.toolButton(L10n.t('app.string.web_gui'), 'pages/WebGuiPage')
         this.toolButton(L10n.t('app.string.settings'), 'pages/SettingsPage')
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        this.toolButton(L10n.t('app.string.diagnostics'), 'pages/DiagnosticPage')
       }
       .width('100%')
     }

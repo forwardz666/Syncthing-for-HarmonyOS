@@ -197,11 +197,10 @@ export struct DeviceListPage {
   }
 
   private handleWheel(event: AxisEvent): void {
-    if (!event.hasAxis(AxisType.VERTICAL_AXIS)) {
-      return;
-    }
+    // getVerticalAxisValue (API 17) instead of hasAxis (API 22): a zero delta
+    // already means no vertical movement, so the axis probe is unnecessary.
     const delta = event.getVerticalAxisValue();
-    if (delta === undefined || delta === 0) {
+    if (delta === 0) {
       return;
     }
     if (!this.isScrollAtTop()) {

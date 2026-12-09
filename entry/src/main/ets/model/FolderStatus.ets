@@ -9,7 +9,7 @@ export interface FolderStatus {
   ignorePatterns: boolean;
   inSyncBytes: number;
   inSyncFiles: number;
-  invalid: string;
+  invalid: string[];
   localBytes: number;
   localDeleted: number;
   localDirectories: number;

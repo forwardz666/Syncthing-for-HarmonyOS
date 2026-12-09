@@ -9,6 +9,7 @@ import { FolderPermission } from '../service/FolderPermission';
 import { BackgroundSyncManager } from '../service/BackgroundSyncManager';
 import { SyncthingService } from '../service/SyncthingService';
 import { BackgroundDiagnostics } from '../service/BackgroundDiagnostics';
+import { GrantProbe } from '../service/GrantProbe';
 
 const TAG = 'EntryAbility';
 
@@ -64,6 +65,11 @@ export default class EntryAbility extends UIAbility {
     }
 
     Logger.i(TAG, 'EntryAbility initialized successfully');
+
+    // Silent diagnostics for the folder-grant investigation. Logs device
+    // syscaps and whether a stored grant still resolves; never shows UI and
+    // never blocks startup.
+    GrantProbe.collect();
   }
 
   onDestroy(): void {

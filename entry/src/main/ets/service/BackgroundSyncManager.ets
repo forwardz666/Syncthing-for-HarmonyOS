@@ -1,6 +1,7 @@
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { Logger } from '../common/Logger';
 import { BackgroundDiagnostics } from './BackgroundDiagnostics';
 import { ServiceLocator, SERVICE_NAMES } from '../common/ServiceLocator';
@@ -24,13 +25,20 @@ const BACKGROUND_TASK_SYSCAP = 'SystemCapability.ResourceSchedule.BackgroundTask
  * background task cancellation can be diagnosed from hilog.
  */
 export class BackgroundSyncManager {
-  // Use taskKeeping: this device is a PC/2in1, where TASK_KEEPING is available
-  // without ACL and does NOT require mandatory Live View progress notifications.
-  // dataTransfer alone was canceled after 10 minutes (detailedReason=12) when no
-  // Live View was published, and multiDeviceConnection was canceled (reason 10)
-  // when the system detected no distributed multi-device business. taskKeeping
-  // keeps a normal silent long-task notification while Syncthing keeps syncing.
-  private readonly bgModes: string[] = ['taskKeeping'];
+  /**
+   * Background modes requested from the system, chosen by device type.
+   *
+   * - PC / 2-in-1: `taskKeeping`. No ACL permission is needed for TASK_KEEPING on
+   *   these device classes, and it does not require Live View progress updates.
+   * - Phone (and everything else): `dataTransfer`. SDK requires the ACL
+   *   permission `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM` before a
+   *   NON-PC/2-in-1 device may request TASK_KEEPING, so a phone is rejected with
+   *   `9800005 Continuous Task verification failed` if it asks for that type.
+   *   `dataTransfer` is allowed on phones; it must publish Live View progress
+   *   (see `publishProgressNotification`) or the system cancels it after 10 min.
+   */
+  private readonly bgModes: string[] = BackgroundSyncManager.resolveBgModes();
+  private readonly supportsTaskKeeping: boolean = BackgroundSyncManager.deviceSupportsTaskKeeping();
   private continuousTaskId: number = -1;
   private continuousNotificationId: number = -1;
   private enabled: boolean = false;
@@ -56,6 +64,41 @@ export class BackgroundSyncManager {
     this.registerContinuousTaskCallbacks();
   }
 
+  /** Device class, shown in diagnostics. */
+  static deviceType(): string {
+    return deviceInfo.deviceType;
+  }
+
+  /** True when this device class may request TASK_KEEPING without an ACL permission. */
+  static isTaskKeepingDevice(): boolean {
+    return BackgroundSyncManager.deviceSupportsTaskKeeping();
+  }
+
+  /**
+   * The background modes this device will request. Exposed for diagnostics so
+   * the on-screen report can show why a task was or was not startable.
+   */
+  static getBgModes(): string[] {
+    return BackgroundSyncManager.resolveBgModes();
+  }
+
+  /**
+   * TASK_KEEPING is exempt from the ACL requirement only on PC / 2-in-1 devices.
+   */
+  private static deviceSupportsTaskKeeping(): boolean {
+    const type = deviceInfo.deviceType;
+    return type === deviceInfo.DeviceTypes.TYPE_2IN1 || type === deviceInfo.DeviceTypes.TYPE_TABLET;
+  }
+
+  private static resolveBgModes(): string[] {
+    if (BackgroundSyncManager.deviceSupportsTaskKeeping()) {
+      Logger.i(TAG, `deviceType=${deviceInfo.deviceType}: using taskKeeping`);
+      return ['taskKeeping'];
+    }
+    Logger.i(TAG, `deviceType=${deviceInfo.deviceType}: using dataTransfer (phone needs ACL for taskKeeping)`);
+    return ['dataTransfer'];
+  }
+
   /**
    * Requests a continuous task and records the returned task/notification IDs.
    */
@@ -71,7 +114,21 @@ export class BackgroundSyncManager {
     if (this.enabled) {
       this.startHeartbeat();
       this.startProgressUpdater();
-      await this.logSystemTaskSnapshot('enable-already-enabled');
+      // `enabled` is process-local and survives only as long as this object. The
+      // system task may still be gone (e.g. after the process was recreated by
+      // the system, or the task was cancelled out-of-band). Re-check the real
+      // task state before trusting the cached flag, otherwise a stale
+      // `enabled=true` would skip the re-enable and the setting would look off.
+      const snapshot = await this.logSystemTaskSnapshot('enable-already-enabled');
+      if (!this.hasOwnTaskInSnapshot(snapshot)) {
+        if (this.reenableInProgress) {
+          BackgroundDiagnostics.record('background.enable.staleSkip', 'reenable already in progress');
+          return false;
+        }
+        Logger.w(TAG, 'Cached enabled=true but no system task found; re-enabling');
+        this.enabled = false;
+        return await this.enable(notifyStart);
+      }
       WorkSchedulerManager.register();
       // Deliberately do not publish a progress notification here: on this device a
       // third-party Live View publish is converted to a ringing service-information
@@ -331,12 +388,16 @@ export class BackgroundSyncManager {
         text = L10n.fmt('app.string.notification_active', Utils.formatBytes(inBytes), Utils.formatBytes(outBytes), connectedCount);
       }
       const progress = await this.computeSyncProgress();
-      // Do NOT publish a Live View progress notification: on this device a third-party
-      // Live View publish is converted to a ringing service-information notification.
-      // updateBackgroundRunning keeps the continuous task fresh; progress is logged
-      // for diagnostics and to prove real data-transfer activity.
+      // A DATA_TRANSFER task must publish Live View progress or the system cancels
+      // it after 10 minutes without an update. On taskKeeping devices we keep the
+      // silent system notification instead: publishing a third-party Live View
+      // there was observed to turn into a ringing service-information
+      // notification, so it is deliberately skipped.
+      if (this.bgModes.indexOf('dataTransfer') >= 0) {
+        await this.publishProgressNotification(title, text, progress);
+      }
       await this.refreshSystemContinuousTask('progress');
-      BackgroundDiagnostics.record('background.progress.success', `in=${inBytes},out=${outBytes},connected=${connectedCount},paused=${paused},progress=${progress}`);
+      BackgroundDiagnostics.record('background.progress.success', `in=${inBytes},out=${outBytes},connected=${connectedCount},paused=${paused},progress=${progress},modes=${this.bgModes.join('|')}`);
     } finally {
       this.progressInProgress = false;
     }
@@ -399,20 +460,49 @@ export class BackgroundSyncManager {
     );
   }
 
-  private async publishPersistentNotification(title: string, text: string, progressValue?: number): Promise<void> {
+  /**
+   * Publishes/updates the Live View progress notification required by
+   * DATA_TRANSFER continuous tasks.
+   *
+   * `downloadTemplate` is the only template the system supports for progress
+   * (notificationManager.isSupportTemplate). It must target the SAME
+   * notificationId the system created for the continuous task, otherwise the
+   * update lands on a new service-information notification instead of the
+   * long-task one.
+   */
+  private async publishProgressNotification(title: string, text: string, progressValue: number): Promise<void> {
+    if (this.continuousNotificationId < 0) {
+      BackgroundDiagnostics.record('background.notification.progress.skip', 'notificationId<0');
+      return;
+    }
+    const manager = NotificationManager.getInstance();
+    try {
+      const supported = await notificationManager.isSupportTemplate('downloadTemplate');
+      if (!supported) {
+        BackgroundDiagnostics.record('background.notification.progress.unsupportedTemplate');
+        return;
+      }
+    } catch (err) {
+      BackgroundDiagnostics.record('background.notification.progress.templateCheckFailed', JSON.stringify(err));
+    }
+    await manager.showDataTransferProgressNotification(
+      title,
+      text,
+      this.continuousNotificationId,
+      progressValue,
+      text
+    );
+  }
+
+  /**
+   * Silent long-task notification used on taskKeeping devices. Deliberately does
+   * not publish Live View: on this device class a third-party Live View publish
+   * was converted into a ringing service-information notification.
+   */
+  private async publishPersistentNotification(title: string, text: string): Promise<void> {
     const manager = NotificationManager.getInstance();
     if (this.continuousNotificationId < 0) {
       BackgroundDiagnostics.record('background.notification.publish.skip', 'notificationId<0');
-      return;
-    }
-    if (this.bgModes.indexOf('dataTransfer') >= 0) {
-      await manager.showDataTransferProgressNotification(
-        title,
-        text,
-        this.continuousNotificationId,
-        progressValue === undefined ? 0 : progressValue,
-        text
-      );
       return;
     }
     if (!manager.isPersistentNotificationShowing()) {
@@ -501,9 +591,28 @@ export class BackgroundSyncManager {
     }
   }
 
+  /**
+   * True when the snapshot text contains a task owned by this ability. The
+   * snapshot is a `;`-joined list of `ability=...,continuousTaskId=...` parts.
+   */
+  private hasOwnTaskInSnapshot(snapshot: string): boolean {
+    if (snapshot.length === 0 || snapshot === 'none' || snapshot.startsWith('error=')
+      || snapshot === 'unsupported') {
+      return false;
+    }
+    return snapshot.indexOf('ability=EntryAbility') >= 0;
+  }
+
+  /**
+   * Matches the modes this manager actually requests. `bgModes` is `taskKeeping`
+   * on the validated device, but older builds used dataTransfer /
+   * multiDeviceConnection, so all managed modes are accepted here — otherwise
+   * the snapshot would never recognise its own task and `enabled` could not be
+   * recovered across a process restart.
+   */
   private hasManagedMode(modes: string[]): boolean {
     for (let i = 0; i < modes.length; i++) {
-      if (modes[i] === 'dataTransfer' || modes[i] === 'multiDeviceConnection') {
+      if (modes[i] === 'taskKeeping' || modes[i] === 'dataTransfer' || modes[i] === 'multiDeviceConnection') {
         return true;
       }
     }
@@ -581,15 +690,18 @@ export class BackgroundSyncManager {
    * On API 26 the detailed reason is authoritative: only 3
    * (USER_CANCEL_REMOVE_NOTIFICATION) is a user removal; all other detailed
    * reasons (4/6/7/8/9/10/11/12/13/14) are system cancels and must auto-heal.
-   * On older API levels detailedReason is absent, so fall back to the coarse
-   * reason values (1=USER_CANCEL, 3=USER_CANCEL_REMOVE_NOTIFICATION).
+   *
+   * When the detailed reason is NOT reported (`detailedReason < 0`), do not
+   * guess: treat the cancel as a system cancel and let the heartbeat re-enable
+   * the task. Treating it as a user removal would clear the user's background
+   * sync preference on every system cancel, which is exactly the
+   * "the switch turns itself off" symptom.
    */
   private isUserRemovedCancel(reason: number, detailedReason: number): boolean {
     if (detailedReason >= 0) {
       return detailedReason === 3;
     }
-    return reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL ||
-      reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL_REMOVE_NOTIFICATION;
+    return false;
   }
 
   private async handleSystemCancel(): Promise<void> {

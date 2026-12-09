@@ -1,9 +1,70 @@
 import { util } from '@kit.ArkTS';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { Logger } from '../common/Logger';
 
 const TAG = 'Utils';
 
+/**
+ * Alphabet for the locally generated Syncthing REST/GUI API key.
+ * Base64url (RFC 4648 §5) so the value can be used both as an HTTP header and
+ * inside a URL query string without extra escaping.
+ */
+const API_KEY_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const API_KEY_BYTES: number = 32;
+
 export class Utils {
+  /**
+   * Cryptographically random Base64url string of `API_KEY_BYTES` bytes
+   * (256 bits of entropy). Used for the local Syncthing API key so the value
+   * cannot be guessed or shipped as a constant.
+   */
+  /**
+   * Cryptographically secure random bytes from the system CryptoArchitectureKit
+   * (CTR_DRBG). Falls back to a non-cryptographic source only if the platform
+   * call fails, so startup is never blocked.
+   */
+  static generateRandomBytes(length: number): Uint8Array {
+    try {
+      const random = cryptoFramework.createRandom();
+      const blob = random.generateRandomSync(length);
+      return blob.data;
+    } catch (err) {
+      Logger.w(TAG, `Secure random unavailable, falling back to Math.random: ${JSON.stringify(err)}`);
+      const fallback: Uint8Array = new Uint8Array(length);
+      for (let i = 0; i < length; i++) {
+        fallback[i] = Math.floor(Math.random() * 256);
+      }
+      return fallback;
+    }
+  }
+
+  static generateApiKey(): string {
+    const random: Uint8Array = Utils.generateRandomBytes(API_KEY_BYTES);
+
+    // Pack 3 bytes into 4 Base64url characters; 32 bytes -> 43 chars, no padding.
+    let key: string = '';
+    const groupCount: number = API_KEY_BYTES / 3;
+    for (let group = 0; group < groupCount; group++) {
+      const i0: number = random[group * 3];
+      const i1: number = random[group * 3 + 1];
+      const i2: number = random[group * 3 + 2];
+      const packed: number = (i0 << 16) | (i1 << 8) | i2;
+      key += API_KEY_ALPHABET[(packed >> 18) & 0x3F];
+      key += API_KEY_ALPHABET[(packed >> 12) & 0x3F];
+      key += API_KEY_ALPHABET[(packed >> 6) & 0x3F];
+      key += API_KEY_ALPHABET[packed & 0x3F];
+    }
+
+    // Remaining 2 bytes (32 = 10 * 3 + 2) -> 3 chars.
+    const tail0: number = random[API_KEY_BYTES - 2];
+    const tail1: number = random[API_KEY_BYTES - 1];
+    const tailPacked: number = (tail0 << 16) | (tail1 << 8);
+    key += API_KEY_ALPHABET[(tailPacked >> 18) & 0x3F];
+    key += API_KEY_ALPHABET[(tailPacked >> 12) & 0x3F];
+    key += API_KEY_ALPHABET[(tailPacked >> 6) & 0x3F];
+    return key;
+  }
+
   static generateRandomString(length: number): string {
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     let result = '';

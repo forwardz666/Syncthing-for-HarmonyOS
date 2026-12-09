@@ -9,6 +9,7 @@
     "pages/SettingsPage",
     "pages/WebGuiPage",
     "pages/RecentChangesPage",
-    "pages/LogPage"
+    "pages/LogPage",
+    "pages/DiagnosticPage"
   ]
 }

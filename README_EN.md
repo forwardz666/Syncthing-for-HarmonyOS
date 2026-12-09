@@ -10,7 +10,7 @@
 - **Harmony NAPI bridge** — calls the Go core's exported `Start(homeDir, logFile, guiAddress, apiKey)` <u>inside the same app process</u> via `libsyncthing_napi.so` → `libsyncthing_core_bridge.so`; the core listens on `127.0.0.1:8384`.
 - **Device & folder management** — add/edit/delete devices, QR pairing (ScanKit, syscap-guarded), dynamic addresses, Introducer, auto-accept, compression, pause, untrusted devices, folder sharing; folder type, watch-for-changes, ignore permissions, pull order, versioning, rescan and per-folder status.
 - **Public-directory sync** — after user-granted `READ_WRITE_DOWNLOAD_DIRECTORY`, can sync directly to the public `Download/Syncthing/<folderId>` unified container, making files visible to the user.
-- **Background keep-alive (a key enhancement over upstream)** — `dataTransfer` + `multiDeviceConnection` background continuous task + persistent progress notification + scheduled probe fallback.
+- **Background keep-alive (a key enhancement over upstream)** — a device-appropriate continuous task (`taskKeeping` on PC/2-in-1, `dataTransfer` with Live View progress on phones) plus a scheduled probe fallback.
 
 ## Release Notes
 
@@ -25,28 +25,38 @@ Compared with v2.0.1, this release includes:
 - **Aligned Devices/Folders page headers**: the `Devices, Add` row and `Folders, Add` row now use the same page background.
 - **Run-condition / background sync improvements**: power source, battery saver, data, and scheduled run conditions can pause/resume the embedded Syncthing core; Status page `Follow`, `Force Start`, and `Force Stop` take effect immediately.
 
-## Device Support & Platform Limits
+## Device Support & Platform Differences
 
-**This project is currently developed and validated for Tablet and PC/2-in-1 devices (all arm64).** Public-directory sync on phones is limited by a HarmonyOS platform capability gate and is not available out of the box. See the table below:
+Device classes expose different system capabilities. The app degrades gracefully based on what is available instead of refusing to run.
 
-| Capability | Tablet / PC / 2-in-1 (API 26+) | Phone (e.g. API 24) |
+| Capability | Phone | Tablet / PC / 2-in-1 |
 |---|---|---|
-| App-sandbox sync (`/data/storage/el2/base/files/<id>`) | ✅ Implemented | ✅ Implemented |
-| Download/Documents public-directory sync (`Download/Syncthing/<id>`) | ✅ Implemented (no picker) | ❌ Requires API 26.0.0+ HarmonyOS |
-| Device/folder management, QR, Web GUI, logs, background sync | ✅ Implemented | ✅ Implemented (except public dir) |
+| Device/folder management, QR, Web GUI, logs, recent changes | ✅ | ✅ |
+| Sync to a public directory (`Download/Syncthing/<id>`, etc.) | ✅ | ✅ |
+| Container root resolution | Folder picker + persisted grant | `Environment.getUserDownloadDir()` direct access (needs the `READ_WRITE_DOWNLOAD_DIRECTORY` user grant) |
+| Reuse after picking once | ✅ Depends on whether the system permits a persisted grant | ✅ |
+| Background continuous-task mode | `dataTransfer` (publishes progress as the system requires) | `taskKeeping` |
 
-**Why public-directory sync is restricted on phones — this is a platform capability limitation, not an app defect:**
+### About Directory Grants
 
-1. **No direct access to the Download directory.** The app uses `Environment.getUserDownloadDir()` (depends on system capability `SystemCapability.FileManagement.File.Environment.FolderObtain`) to reach the public `Download` directory directly. According to the official docs this capability is **open only to 2in1 / Tablet / API 26+ devices**; on other devices it returns error `801`. `canIUse` verifies `false` on phones.
-2. **The folder-picker fallback is also limited.** For phones without `FolderObtain` the app falls back to the system folder picker, but Harmony's folder-selection capability (`SystemCapability.FileManagement.UserFileService.FolderSelection`, `DocumentViewPicker` picking a folder) has **only supported phones since API 26.0.0**. On an API 24 phone it is unavailable.
-3. **Dynamic authorization result.** On phones `READ_WRITE_DOWNLOAD_DIRECTORY` returns `granted=false`, so the app cannot obtain write access to the Download directory.
+Public directories are granted through the system folder picker. The app **persists** that grant (`fileShare.persistPermission`) and wakes it with `activatePermission` on every launch, so the user does not have to pick again.
 
-Conclusion: **public-directory sync on a phone requires HarmonyOS API 26.0.0+.** On phones this version works normally with app-sandbox sync; public-directory sync and Gallery-directory-tree sync are currently unavailable. To sync a public directory on a phone, use a tablet/PC/2-in-1, or wait for an API 26+ device.
+Whether persistence is possible depends on device capability:
+
+- Requires system capability `SystemCapability.FileManagement.AppFileService.FolderAuthorization`.
+- When available, picking a directory once is enough; `Status → Diagnostics` shows `系统认为授权持久` / the persistent-grant check as `true`.
+- When the device does not expose that capability, the grant lasts only for the current session and the directory must be picked again after a restart. The app offers a one-tap recovery entry on the main page.
+
+### About Background Continuous Tasks
+
+The continuous-task mode is chosen by device type:
+
+- **PC / 2-in-1**: `taskKeeping`, which needs no additional ACL permission.
+- **Phone**: `dataTransfer`. The SDK requires the ACL permission `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM` before a non-PC/2-in-1 device may request `taskKeeping`, so phones use `dataTransfer` and publish Live View progress as the system requires, avoiding cancellation for "progress not updated".
 
 ### Other Platform Limits
 
-- **Gallery directory tree** (e.g. `Gallery/Photos/2026/Trip`) and arbitrary system-directory selection: Harmony's public media API exposes only albums/assets rather than a real nested directory tree, and the generic folder picker may return an empty URI/fail on real devices. Therefore the system Gallery cannot be used as a sync root.
-- Rejected alternatives: rewriting Syncthing's filesystem backend around a URI abstraction (too invasive for the core), sandbox mirror import/export (duplicates storage and cannot satisfy directory-tree needs), and Gallery/media-library projection (API model mismatch).
+- **Gallery directory tree** (e.g. `Gallery/Photos/2026/Trip`): the public media API (`photoAccessHelper`) models albums/assets, not a real nested directory tree, so the system Gallery cannot be used as a sync root.
 
 ## References & Acknowledgements
 
@@ -107,7 +117,7 @@ Adopts **c-archive + NAPI bridge** so the Go core starts <u>inside the same proc
 ### Permissions & engineering adaptation
 
 - Declared permissions: `INTERNET`, `GET_NETWORK_INFO`, `KEEP_BACKGROUND_RUNNING`, `CAMERA`, `READ_WRITE_DOCUMENTS_DIRECTORY`, `READ_WRITE_DOWNLOAD_DIRECTORY`, `FILE_ACCESS_PERSIST`.
-- `backgroundModes: ["dataTransfer", "multiDeviceConnection"]`.
+- `backgroundModes` declares `taskKeeping`, `dataTransfer` and `multiDeviceConnection`; the runtime requests `taskKeeping` on PC/2-in-1 and `dataTransfer` on phones.
 - All app source uses modern `@kit.*` imports with no leftover `@ohos.*`; optional capabilities (background tasks, scanning, folder picker) are guarded at runtime by syscap and degrade safely when missing.
 - The C bridge layer's thread model avoids cross-thread `napi_env` access, and shared error state is protected by a mutex.
 
@@ -120,7 +130,7 @@ Adopts **c-archive + NAPI bridge** so the Go core starts <u>inside the same proc
 | Add/edit folders, sharing, rescan, versioning, pull order | Implemented |
 | Settings, Web GUI, logs, recent changes | Implemented |
 | Run conditions and background sync | Partially implemented; Wi-Fi/mobile-data, metered Wi-Fi, power source, battery saver, timed schedule, force start/stop and continuous background task control are active; roaming, SSID whitelist, master sync and flight mode remain platform-gated |
-| Folder picker/public-directory sync | App sandbox + Download public directory implemented; phone and Gallery directory tree limited by API (see above) |
+| Folder picker / public-directory sync | Public directories work on phones and tablets; the container root is resolved from the Download directory or a persisted folder grant (see above) |
 | Share extension, camera/photo-shoot workflow, quick-settings tile | Not implemented |
 
 ## Architecture & Core Call Flow

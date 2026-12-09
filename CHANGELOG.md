@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.0.3 - 2026-12-09
+
+### Fixed
+
+- **Sync folder no longer needs re-picking after every launch.** The container path was derived twice (`<picked>/Syncthing` where the stored path could already end in `Syncthing`), so the app concluded the grant was lost. The stored path is now the parent directory, the container is derived once, and both shapes are normalised.
+- **The folder grant is now activated on startup** (`fileShare.activatePermission`), matching the documented recovery flow. Previously the persisted grant was never woken.
+- **Background sync no longer switches itself off.** Three separate causes: the switch read only the persisted flag while the runtime state was lost on process restart (now restored automatically); a system task cancel could be misclassified as a user removing the notification and clear the preference (now only an explicit user removal clears it); a failed enable rewrote the preference back to `false` (now the preference keeps the user's intent and is retried).
+- **Background task mode is chosen by device type.** Phones could not start `taskKeeping` at all (`9800005 Continuous Task verification failed`) because the SDK requires the ACL permission `KEEP_BACKGROUND_RUNNING_SYSTEM` on non-PC/2-in-1 devices. Phones now use `dataTransfer` and publish Live View progress as the system requires; PC/2-in-1 keep `taskKeeping`.
+- **Configuration reads are now defensive.** Device fields (`paused`, `compression`, `introducer`, `autoAcceptFolders`, `untrusted`, `name`, `addresses`) only enable a switch when explicitly `true`, so a switch like "暂停设备" no longer appears on after every launch.
+- **The local Syncthing API key is generated per install** (256-bit, from the system CryptoArchitectureKit) and persisted. It was previously a hardcoded constant, which let any local process control the core.
+- **Stopping the core is now graceful.** `/rest/system/shutdown` is requested and the app waits for the REST endpoint to disappear before clearing state; the bridge `Stop()` is only a fallback when the core does not exit on its own. Killing a core that is still writing its index could corrupt it.
+- **The core temp directory is created before use** (`$HOME/tmp` is passed to the core via `TMPDIR` but was never created).
+- **Settings saves are serialised.** Rapid toggles used to fire concurrent `PUT /rest/config/options` requests that read a shared stale payload; saves now queue and rebuild the payload from the live UI state.
+- **The reported core version is correct** (`v1.30.0-rc.1`, verified from the build info embedded in the static library) and the app version is read from the bundle instead of being hardcoded.
+- **`FolderStatus.invalid` is now typed as `string[]`**, matching the upstream REST contract.
+
+### Added
+
+- Added an on-screen diagnostics page (Status → Diagnostics) reporting device capabilities, the persisted folder grant, container resolution and background-task state.
+- Added a re-auth entry that reuses the last picked directory instead of starting from scratch.
+
+### Removed
+
+- Removed the unused 22 MB `rawfile/syncthing_core` artifact and its dead installer; the Go core is statically linked into `libsyncthing_core_bridge.so` at build time. HAP size dropped ~43%.
+- Removed unreferenced constants, unused REST helpers, a duplicated run-condition path and an empty trust-manager shell.
+
+### Compatibility
+
+- `compatibleSdkVersion` / `targetSdkVersion` remain `6.0.0(20)`, which is the actual minimum required by the APIs in use. `hasAxis` (API 22) was replaced with `getVerticalAxisValue` (API 17) to keep that floor honest.
+- Compiler warnings dropped from 21 to 9; the remaining ones are accepted syscap advisories for optional features.
+
 ## 2.0.1 - 2026-08-21
 
 ### Added

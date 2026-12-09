@@ -104,7 +104,9 @@ export struct FolderListPage {
       const percent = status.globalBytes > 0
         ? Math.round(((status.globalBytes - status.needBytes) / status.globalBytes) * 100)
         : 100;
-      if (status.errors > 0 || status.pullErrors > 0 || status.invalid.length > 0 || status.watchError.length > 0) {
+      const invalid = status.invalid === undefined ? [] : status.invalid;
+      const watchError = status.watchError === undefined ? '' : status.watchError;
+      if (status.errors > 0 || status.pullErrors > 0 || invalid.length > 0 || watchError.length > 0) {
         return $r('app.color.danger');
       }
       if (percent >= 100) {
@@ -186,11 +188,10 @@ export struct FolderListPage {
   }
 
   private handleWheel(event: AxisEvent): void {
-    if (!event.hasAxis(AxisType.VERTICAL_AXIS)) {
-      return;
-    }
+    // getVerticalAxisValue (API 17) instead of hasAxis (API 22): a zero delta
+    // already means no vertical movement, so the axis probe is unnecessary.
     const delta = event.getVerticalAxisValue();
-    if (delta === undefined || delta === 0) {
+    if (delta === 0) {
       return;
     }
     if (!this.isScrollAtTop()) {

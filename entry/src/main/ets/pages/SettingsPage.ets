@@ -1,4 +1,4 @@
-import { ConfigurationConstant } from '@kit.AbilityKit';
+import { bundleManager, ConfigurationConstant } from '@kit.AbilityKit';
 import { Logger } from '../common/Logger';
 import { ServiceLocator, SERVICE_NAMES } from '../common/ServiceLocator';
 import { PreferencesManager } from '../data/PreferencesManager';
@@ -36,10 +36,14 @@ struct SettingsPage {
   @State statusText: string = '';
   @State isExiting: boolean = false;
   @State syncthingCoreVersion: string = '';
+  @State appVersion: string = '';
 
   private restApi: RestApi | null = null;
   private options: Options | null = null;
   private preferencesManager: PreferencesManager = PreferencesManager.getInstance();
+  // Guards against concurrent PUT /rest/config/options from rapid toggles.
+  private optionsSaveInProgress: boolean = false;
+  private optionsSaveQueued: boolean = false;
 
   aboutToAppear(): void {
     Logger.i(TAG, 'SettingsPage appearing');
@@ -57,6 +61,7 @@ struct SettingsPage {
       }
       this.restApi = api;
       await this.loadLocalPreferences();
+      this.loadAppVersion();
       this.lastLanguagePref = await this.preferencesManager.getString(Constants.PREF_APP_LANGUAGE, Constants.PREF_APP_LANGUAGE_SYSTEM);
       const optionsResult = await api.getOptions();
       if (optionsResult.success && optionsResult.data !== undefined) {
@@ -76,6 +81,20 @@ struct SettingsPage {
       this.statusText = L10n.t('app.string.settings_load_failed');
     } finally {
       this.isLoading = false;
+    }
+  }
+
+  /**
+   * Reads the installed versionName from the app bundle so the About row cannot
+   * drift away from AppScope/app.json5 (it used to be a hardcoded string).
+   */
+  private loadAppVersion(): void {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      const name = info.versionName;
+      this.appVersion = name === undefined ? '' : name;
+    } catch (err) {
+      Logger.w(TAG, `Failed to read app version: ${JSON.stringify(err)}`);
     }
   }
 
@@ -268,7 +287,7 @@ struct SettingsPage {
           ListItemGroup({ header: this.sectionHeader(L10n.t('app.string.about')) }) {
             ListItem() {
               Column({ space: 0 }) {
-                this.infoItem(L10n.t('app.string.app_version'), '2.0.2')
+                this.infoItem(L10n.t('app.string.app_version'), this.appVersion.length > 0 ? this.appVersion : '-')
                 this.groupDivider()
                 this.infoItem(L10n.t('app.string.syncthing_core'), this.syncthingCoreVersion.length > 0 ? this.syncthingCoreVersion : '-')
               }
@@ -637,24 +656,30 @@ struct SettingsPage {
     this.statusText = message;
   }
 
+  /**
+   * Serialises option saves and always writes the latest local values.
+   *
+   * Toggles call saveOptions() inline, so rapid taps used to fire concurrent
+   * PUT /rest/config/options requests that read a shared stale `this.options`
+   * object and clobbered each other. Saves now queue behind the in-flight one.
+   */
   private async saveOptions(): Promise<void> {
+    if (this.optionsSaveInProgress) {
+      // Coalesce: only the newest request matters, so just mark it and return.
+      this.optionsSaveQueued = true;
+      return;
+    }
     if (this.restApi === null || this.options === null) {
       this.statusText = L10n.t('app.string.syncthing_not_ready');
       return;
     }
+    this.optionsSaveInProgress = true;
     this.isSaving = true;
     try {
-      const next = this.options;
-      next.listenAddresses = this.splitValues(this.listenAddressesText, 'default');
-      next.globalAnnounceServers = this.splitValues(this.globalServersText, 'default');
-      next.maxRecvKbps = this.parsePositiveInt(this.maxRecvKbpsText);
-      next.maxSendKbps = this.parsePositiveInt(this.maxSendKbpsText);
-      next.natEnabled = this.natEnabled;
-      next.localAnnounceEnabled = this.localDiscovery;
-      next.globalAnnounceEnabled = this.globalDiscovery;
-      next.relaysEnabled = this.relaysEnabled;
-      next.limitBandwidthInLan = this.limitBandwidthInLan;
-
+      // Read the live UI values first: `this.options` is shared with the last
+      // read-back, so mutating it directly made the PUT body depend on which
+      // request ran last and could send pre-toggle state.
+      const next: Options = this.buildOptionsFromUi();
       const result = await this.restApi.putOptions(next);
       if (!result.success) {
         this.statusText = result.error || L10n.t('app.string.options_save_failed');
@@ -663,6 +688,7 @@ struct SettingsPage {
       }
       const verify = await this.restApi.getOptions();
       if (verify.success && verify.data !== undefined) {
+        this.options = verify.data;
         this.applyOptions(verify.data);
         this.statusText = L10n.t('app.string.options_saved');
         this.showToast(L10n.t('app.string.settings_saved'));
@@ -674,8 +700,109 @@ struct SettingsPage {
       this.statusText = L10n.t('app.string.options_save_failed');
       this.showToast(this.statusText);
     } finally {
+      this.optionsSaveInProgress = false;
       this.isSaving = false;
+      if (this.optionsSaveQueued) {
+        this.optionsSaveQueued = false;
+        this.saveOptions();
+      }
     }
+  }
+
+  /**
+   * Builds a fresh options payload from the current options snapshot plus the
+   * live UI values. Never mutates `this.options`.
+   */
+  private buildOptionsFromUi(): Options {
+    const base = this.options === null ? this.createEmptyOptions() : this.options;
+    const next: Options = {
+      listenAddresses: this.splitValues(this.listenAddressesText, 'default'),
+      globalAnnounceServers: this.splitValues(this.globalServersText, 'default'),
+      globalAnnounceEnabled: this.globalDiscovery,
+      localAnnounceEnabled: this.localDiscovery,
+      localAnnouncePort: base.localAnnouncePort,
+      localAnnounceMCAddr: base.localAnnounceMCAddr,
+      maxSendKbps: this.parsePositiveInt(this.maxSendKbpsText),
+      maxRecvKbps: this.parsePositiveInt(this.maxRecvKbpsText),
+      reconnectionIntervalS: base.reconnectionIntervalS,
+      relaysEnabled: this.relaysEnabled,
+      relayReconnectIntervalM: base.relayReconnectIntervalM,
+      startBrowser: base.startBrowser,
+      natEnabled: this.natEnabled,
+      natLeaseMinutes: base.natLeaseMinutes,
+      natRenewalMinutes: base.natRenewalMinutes,
+      natTimeoutSeconds: base.natTimeoutSeconds,
+      urAccepted: base.urAccepted,
+      urSeen: base.urSeen,
+      urUniqueId: base.urUniqueId,
+      urPostInsecurely: base.urPostInsecurely,
+      urInitialDelayS: base.urInitialDelayS,
+      autoUpgradeIntervalH: base.autoUpgradeIntervalH,
+      upgradeToPreReleases: base.upgradeToPreReleases,
+      keepTemporariesH: base.keepTemporariesH,
+      cacheIgnoredFiles: base.cacheIgnoredFiles,
+      progressUpdateIntervalS: base.progressUpdateIntervalS,
+      limitBandwidthInLan: this.limitBandwidthInLan,
+      minHomeDiskFree: base.minHomeDiskFree,
+      releasesUrl: base.releasesUrl,
+      overwriteRemoteDeviceNamesOnConnect: base.overwriteRemoteDeviceNamesOnConnect,
+      tempIndexMinBlocks: base.tempIndexMinBlocks,
+      trafficClass: base.trafficClass,
+      setLowPriority: base.setLowPriority,
+      maxConcurrentScans: base.maxConcurrentScans,
+      maxConcurrentIncomingRequestKib: base.maxConcurrentIncomingRequestKib,
+      sendFullIndexOnUpgrade: base.sendFullIndexOnUpgrade,
+      featureFlags: base.featureFlags,
+      connectionLimitEnough: base.connectionLimitEnough,
+      connectionLimitMax: base.connectionLimitMax,
+      insecureAllowOldTlsVersions: base.insecureAllowOldTlsVersions
+    };
+    return next;
+  }
+
+  private createEmptyOptions(): Options {
+    return {
+      listenAddresses: ['default'],
+      globalAnnounceServers: ['default'],
+      globalAnnounceEnabled: true,
+      localAnnounceEnabled: true,
+      localAnnouncePort: 21027,
+      localAnnounceMCAddr: '',
+      maxSendKbps: 0,
+      maxRecvKbps: 0,
+      reconnectionIntervalS: 60,
+      relaysEnabled: true,
+      relayReconnectIntervalM: 10,
+      startBrowser: false,
+      natEnabled: true,
+      natLeaseMinutes: 60,
+      natRenewalMinutes: 30,
+      natTimeoutSeconds: 10,
+      urAccepted: 0,
+      urSeen: 0,
+      urUniqueId: '',
+      urPostInsecurely: false,
+      urInitialDelayS: 15,
+      autoUpgradeIntervalH: 0,
+      upgradeToPreReleases: false,
+      keepTemporariesH: 24,
+      cacheIgnoredFiles: false,
+      progressUpdateIntervalS: 5,
+      limitBandwidthInLan: false,
+      minHomeDiskFree: 1,
+      releasesUrl: '',
+      overwriteRemoteDeviceNamesOnConnect: false,
+      tempIndexMinBlocks: 0,
+      trafficClass: 0,
+      setLowPriority: false,
+      maxConcurrentScans: 0,
+      maxConcurrentIncomingRequestKib: 0,
+      sendFullIndexOnUpgrade: false,
+      featureFlags: [],
+      connectionLimitEnough: 0,
+      connectionLimitMax: 0,
+      insecureAllowOldTlsVersions: false
+    };
   }
 
   private async exitApplication(): Promise<void> {

@@ -43,15 +43,11 @@ export class RunConditionMonitor {
     this.preferencesManager = preferencesManager;
   }
 
-  async startMonitoring(): Promise<void> {
-    if (this.isMonitoring) {
-      return;
-    }
-    this.isMonitoring = true;
-    Logger.i(TAG, 'RunConditionMonitor started');
-    await this.scheduleCheck();
-  }
-
+  /**
+   * Stops any monitoring this class started. Run-condition evaluation itself is
+   * driven by `SyncthingService.enforceRunConditions()`, which owns the timer;
+   * this method exists so the service can release the monitor on shutdown.
+   */
   stopMonitoring(): void {
     this.isMonitoring = false;
     if (this.monitorTimer !== null) {
@@ -59,16 +55,6 @@ export class RunConditionMonitor {
       this.monitorTimer = null;
     }
     Logger.i(TAG, 'RunConditionMonitor stopped');
-  }
-
-  private async scheduleCheck(): Promise<void> {
-    if (!this.isMonitoring) {
-      return;
-    }
-    await this.checkConditions();
-    this.monitorTimer = setTimeout(() => {
-      this.scheduleCheck();
-    }, this.MONITOR_INTERVAL_MS);
   }
 
   async checkConditions(): Promise<RunConditionResult> {
@@ -259,13 +245,6 @@ export class RunConditionMonitor {
     return false;
   }
 
-  async getButtonState(): Promise<number> {
-    return await this.preferencesManager.getNumber(
-      Constants.PREF_BTNSTATE_FORCE_START_STOP,
-      Constants.BTNSTATE_NO_FORCE_START_STOP
-    );
-  }
-
   getLastResult(): RunConditionResult {
     return this.lastResult;
   }
@@ -284,27 +263,4 @@ export class RunConditionMonitor {
     return result;
   }
 
-  async setForceStart(): Promise<void> {
-    await this.preferencesManager.putNumber(
-      Constants.PREF_BTNSTATE_FORCE_START_STOP,
-      Constants.BTNSTATE_FORCE_START
-    );
-    await this.checkConditions();
-  }
-
-  async setForceStop(): Promise<void> {
-    await this.preferencesManager.putNumber(
-      Constants.PREF_BTNSTATE_FORCE_START_STOP,
-      Constants.BTNSTATE_FORCE_STOP
-    );
-    await this.checkConditions();
-  }
-
-  async clearForceStartStop(): Promise<void> {
-    await this.preferencesManager.putNumber(
-      Constants.PREF_BTNSTATE_FORCE_START_STOP,
-      Constants.BTNSTATE_NO_FORCE_START_STOP
-    );
-    await this.checkConditions();
-  }
 }

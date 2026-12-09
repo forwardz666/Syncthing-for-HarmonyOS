@@ -68,29 +68,37 @@ There are no remaining `@ohos.*` imports in `entry/src/main/ets`.
 HarmonyOS Next cannot reuse the Android `libsyncthingnative.so` directly. This app packages a Harmony-compatible NAPI bridge and patched Syncthing core artifacts:
 
 - `entry/src/main/cpp/syncthing_napi_bridge.cpp`
-- `entry/src/main/libs/arm64-v8a/libsyncthingnative.a`
-- `entry/src/main/resources/rawfile/syncthing_core`
+- `entry/src/main/cpp/syncthing_core_bridge.cpp`
+- `entry/src/main/libs/arm64-v8a/libsyncthingnative.a` (the Go core, linked into `libsyncthing_core_bridge.so`)
 - `entry/src/main/ets/native/SyncthingNative.ets`
 - `entry/src/main/ets/types/libsyncthing_napi.d.ts`
 
-`SyncthingProcessManager` prepares the app sandbox, local API key, log path, and Go core home directory. It starts the core through `SyncthingNative`, waits for REST health, and records diagnostics.
+`SyncthingProcessManager` prepares the Go core home directory, ensures the local API key exists, and starts the core through `SyncthingNative`. It then waits for REST health and records diagnostics. Stopping the core requests `/rest/system/shutdown` first and waits for the REST endpoint to disappear, so the core can flush its index; the bridge `Stop()` is only a fallback when the graceful path fails.
+
+The local API key is generated with `Utils.generateApiKey()` (256-bit, Base64url, from the system CryptoArchitectureKit) on first use and persisted. It is never overwritten and no default value is compiled in.
 
 ## Storage Architecture
 
-The Go core scans normal filesystem paths under app storage:
+Every sync folder lives under one **unified container**:
 
 ```text
-/data/storage/el2/base/files/<folder-id>
+<container root>/Syncthing/<folderId>
 ```
 
-This is the only supported production storage mode after the public-folder experiments. HarmonyOS Next picker and media APIs expose URI/media abstractions, while the embedded Syncthing Go core expects regular filesystem paths. The app therefore does not expose System Folder, Gallery Folder, import/export, or mirror controls.
+The container root is resolved in this order:
+
+1. `Environment.getUserDownloadDir()` when the device exposes the `FileManagement.File.Environment.FolderObtain` syscap (Tablet / PC / 2in1, API 26+). Reaching it requires the `ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY` user grant.
+2. A previously persisted FOLDER-picker grant, when the picked directory is still readable.
+3. A fresh FOLDER-picker selection on phone-class devices.
+
+The container itself is a plain directory, not a Syncthing folder; each sync folder is a sibling inside it. The container is what makes the synced files visible to the user in the system file manager.
 
 ### Current File Sync Limitation
 
 | User intent | Current status | Reason |
 |---|---|---|
-| Sync app-private files between phone and PC | Supported | Syncthing can scan app-sandbox POSIX paths |
-| Sync a public phone folder | Not supported | Generic folder picker did not provide reliable usable directory access on the test phone |
+| Sync files under `Download/Syncthing/<id>` on Tablet/PC/2in1 | Supported | Direct POSIX access after the Download user grant |
+| Sync a user-selected public directory on phones | Supported when the picker returns a usable path | The picker grant is session-scoped on some images, so the MainPage re-auth banner may ask again after a restart |
 | Sync a Gallery directory tree | Not supported | Public media APIs expose albums/assets, not true nested directories |
 | Keep only one public copy of files | Not supported | Zero-copy requires either direct POSIX access or a full Syncthing filesystem backend |
 
@@ -99,14 +107,14 @@ This is the only supported production storage mode after the public-folder exper
 | Approach | Validation performed | Final blocker |
 |---|---|---|
 | URI-backed Syncthing filesystem | Designed a possible Go filesystem abstraction backed by ArkTS/NAPI operations for directory listing, file open/read/write/stat/rename/delete, and change watching | The change is too broad for this baseline and would affect Syncthing's trusted filesystem, temp-file, watcher, scanner, index, and conflict paths. It also depends on stable long-lived URI access that was not validated on the device. |
-| Sandbox mirror | Implemented prototype code for folder mappings, recursive import/export, manual UI actions, scheduler, status badges, and manifest planning | It creates duplicate storage and still does not produce a real Gallery directory tree. The tested generic folder picker returned an empty URI/error result on the target phone. The prototype code has been removed. |
-| Gallery/media-library projection | Reviewed API 20 `photoAccessHelper` capabilities including `READ_IMAGEVIDEO`, `WRITE_IMAGEVIDEO`, album lookup, asset creation, and album asset operations | API 20 models media as albums/assets. It does not expose a public parent-folder or relative-path API for creating a real nested `Photos/<subdir>` Gallery directory tree. |
-
-The next viable storage direction would need a new platform capability or a dedicated upstream-quality Syncthing filesystem backend. Until then, app-sandbox sync is the documented behavior.
+| Sandbox mirror | Implemented prototype code for folder mappings, recursive import/export, manual UI actions, scheduler, status badges, and manifest planning | It creates duplicate storage and still does not produce a real Gallery directory tree. The prototype code has been removed. |
+| Gallery/media-library projection | Reviewed `photoAccessHelper` capabilities including `READ_IMAGEVIDEO`, `WRITE_IMAGEVIDEO`, album lookup, asset creation, and album asset operations | The API models media as albums/assets. It does not expose a public parent-folder or relative-path API for creating a real nested `Photos/<subdir>` Gallery directory tree. |
 
 ## Background Sync Architecture
 
-`BackgroundSyncManager` requests a continuous background task using `dataTransfer` and `multiDeviceConnection`. It uses the system-provided continuous-task notification and records diagnostics for enable, disable, heartbeat, task snapshot, cancel, suspend, and active callbacks.
+`BackgroundSyncManager` requests a continuous background task using `taskKeeping`. It uses the system-provided continuous-task notification and records diagnostics for enable, disable, heartbeat, task snapshot, cancel, suspend, and active callbacks.
+
+`taskKeeping` is used instead of `dataTransfer`/`multiDeviceConnection`: on the validated PC/2in1 device the latter two were cancelled after 10 minutes (missing Live View progress, `detailedReason=12`) or when no distributed multi-device business was detected (`detailedReason=10`). `taskKeeping` keeps a normal silent long-task notification while the core keeps syncing.
 
 All background task calls are guarded with `SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask`. Devices without this syscap keep foreground sync behavior and report a clear unsupported state.
 
@@ -116,15 +124,16 @@ All background task calls are guarded with `SystemCapability.ResourceSchedule.Ba
 |---|---|---|
 | Continuous background sync | `SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask` | Disable background mode and keep diagnostics |
 | QR scan pairing | `SystemCapability.Multimedia.Scan.ScanBarcode` | Disable/guard Scan button and keep manual input |
-| Public/system folder sync | none validated | Disabled; use App Storage |
+| Public Download directory | `SystemCapability.FileManagement.File.Environment.FolderObtain` | Fall back to the FOLDER picker; the grant may be session-scoped |
+| FOLDER picker | `SystemCapability.FileManagement.UserFileService.FolderSelection` | Re-auth banner cannot recover; keep the app-sandbox behavior |
 | Battery/power run conditions | `SystemCapability.PowerManager.BatteryManager.Core` and `SystemCapability.PowerManager.PowerManager.Core` | Skip unsupported checks and keep other run conditions active |
 
 The API 20 compiler may still warn about these optional APIs. The warnings are accepted because the app needs those features on capable devices while degrading safely on unsupported device profiles.
 
 ## Current Verification
 
-- API 20 HAP build passes with `scripts/build-hap-e.ps1`.
-- Signed HAP installs on device `REDACTED-DEVICE-SERIAL`.
+- API 20 HAP build passes with `devecocli build --product default --build-mode debug` (unsigned output `entry/build/default/outputs/default/entry-default-unsigned.hap`).
+- Signed HAP installs and runs on the test devices.
 - App starts at `pages/MainPage`.
 - Go core starts and REST probe succeeds for status, connections, and config.
 - A desktop Syncthing peer is visible as `Connected` in the Devices tab.

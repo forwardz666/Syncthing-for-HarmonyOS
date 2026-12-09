@@ -1,5 +1,4 @@
 import { fileIo } from '@kit.CoreFileKit';
-import { bundleManager } from '@kit.AbilityKit';
 import { Logger } from '../common/Logger';
 import { ServiceLocator, SERVICE_NAMES } from '../common/ServiceLocator';
 import { RestApi } from '../network/RestApi';
@@ -7,6 +6,7 @@ import { Constants } from './Constants';
 import { PreferencesManager } from '../data/PreferencesManager';
 import { SyncthingNative } from '../native/SyncthingNative';
 import { BackgroundDiagnostics } from './BackgroundDiagnostics';
+import { Utils } from '../common/Utils';
 
 const TAG = 'SyncthingProcessManager';
 
@@ -19,9 +19,10 @@ export interface ProcessState {
 /**
  * Owns the native bridge boundary to the patched Syncthing Go core.
  *
- * HarmonyOS Next cannot reuse the Android libsyncthingnative.so directly, so
- * this manager copies the bundled core artifact into app storage, prepares the
- * sandboxed home directory and API key, then invokes the NAPI wrapper.
+ * HarmonyOS Next cannot reuse the Android libsyncthingnative.so directly. The
+ * core is linked into `libsyncthing_core_bridge.so` at build time; this manager
+ * prepares the sandboxed home directory, ensures the local API key exists, and
+ * drives the NAPI wrapper that starts the core in-process.
  */
 export class SyncthingProcessManager {
   private processState: ProcessState = {
@@ -56,22 +57,6 @@ export class SyncthingProcessManager {
     Logger.i(TAG, 'SyncthingProcessManager initialized');
     Logger.d(TAG, `Native lib dir: ${nativeLibraryDir}`);
     Logger.d(TAG, `App files dir: ${appFilesDir}`);
-  }
-
-  getSyncthingBinaryPath(): string {
-    return Constants.getSyncthingBinaryPath(this.nativeLibraryDir);
-  }
-
-  getConfigFilePath(): string {
-    return Constants.getConfigFilePath(this.appFilesDir);
-  }
-
-  getHttpsCertPath(): string {
-    return Constants.getHttpsCertFilePath(this.appFilesDir);
-  }
-
-  getHttpsKeyPath(): string {
-    return Constants.getHttpsKeyFilePath(this.appFilesDir);
   }
 
   async startNativeBinary(): Promise<boolean> {
@@ -126,17 +111,52 @@ export class SyncthingProcessManager {
 
     Logger.i(TAG, 'Stopping native Syncthing binary');
     BackgroundDiagnostics.record('core.stop.request');
+
+    // 1) Ask the core to shut down gracefully. It closes its SQLite index and
+    //    folder state before exiting on its own.
+    let graceful = false;
     try {
-      await this.restApi.shutdown();
+      const shutdownResult = await this.restApi.shutdown();
+      graceful = shutdownResult.success;
+      Logger.i(TAG, `REST shutdown requested, success=${graceful}`);
     } catch (err) {
       Logger.w(TAG, `REST shutdown failed: ${JSON.stringify(err)}`);
     }
-    SyncthingNative.stopSyncthing();
 
-      this.processState.isRunning = false;
-      this.processState.pid = 0;
-      BackgroundDiagnostics.record('core.stop.success');
-      return true;
+    // 2) Wait for the REST endpoint to disappear. Only once it is gone has the
+    //    core finished writing, so the index cannot be corrupted by a kill.
+    const exited = await this.waitForApiDown(15000);
+
+    // 3) Fallback only: the bridge Stop() is used when the core did not exit by
+    //    itself. Recorded as a forced stop so diagnostics reveal the failure.
+    if (!exited) {
+      Logger.w(TAG, 'Syncthing core did not exit gracefully; calling bridge Stop()');
+      BackgroundDiagnostics.record('core.stop.forced');
+      SyncthingNative.stopSyncthing();
+      await this.delay(500);
+    }
+
+    this.processState.isRunning = false;
+    this.processState.pid = 0;
+    BackgroundDiagnostics.record('core.stop.success', `graceful=${graceful}, exited=${exited}`);
+    return true;
+  }
+
+  private async waitForApiDown(timeoutMs: number): Promise<boolean> {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (!await this.isApiAvailable()) {
+        return true;
+      }
+      await this.delay(300);
+    }
+    return false;
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, ms);
+    });
   }
 
   isRunning(): boolean {
@@ -176,81 +196,25 @@ export class SyncthingProcessManager {
     return false;
   }
 
+  /**
+   * Returns the persisted local API key, generating and storing a fresh
+   * random one on first use.
+   *
+   * The key gates the Syncthing REST API and Web GUI on 127.0.0.1:8384. It is
+   * generated per install and never overwritten, so an existing core config
+   * keeps working across restarts. Deliberately no default constant: a shared
+   * hardcoded key would let any local process control the core.
+   */
   private async ensureApiKey(): Promise<string> {
-    const key = Constants.DEFAULT_WEBUI_API_KEY;
-    await this.preferencesManager.putString(Constants.PREF_WEBUI_API_KEY, key);
-    return key;
-  }
-
-  private async ensureSyncthingExecutable(): Promise<string> {
-    const bundledPath = await this.getBundledExecutablePath();
-    if (bundledPath.length > 0) {
-      return bundledPath;
+    const stored = await this.preferencesManager.getString(Constants.PREF_WEBUI_API_KEY, '');
+    if (stored.length > 0) {
+      Logger.i(TAG, 'Using persisted Syncthing API key');
+      return stored;
     }
-
-    const executablePath = `${this.appFilesDir}/syncthing_core`;
-    try {
-      const stat = fileIo.statSync(executablePath);
-      if (stat.size > 0) {
-        return executablePath;
-      }
-    } catch (err) {
-    }
-
-    const context = ServiceLocator.getOrThrow<Context>(SERVICE_NAMES.APPLICATION_CONTEXT);
-    let content: Uint8Array;
-    try {
-      content = await context.resourceManager.getRawFileContent('syncthing_core');
-    } catch (err) {
-      throw new Error(`Unable to read bundled Syncthing core: ${JSON.stringify(err)}`);
-    }
-
-    let file: fileIo.File;
-    try {
-      file = await fileIo.open(
-        executablePath,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
-      );
-    } catch (err) {
-      throw new Error(`Unable to create Syncthing executable: ${JSON.stringify(err)}`);
-    }
-
-    try {
-      try {
-        await fileIo.write(file.fd, content.buffer);
-      } catch (err) {
-        throw new Error(`Unable to write Syncthing executable: ${JSON.stringify(err)}`);
-      }
-      Logger.i(TAG, `Syncthing executable installed: ${executablePath}`);
-    } finally {
-      try {
-        await fileIo.close(file);
-      } catch (err) {
-        Logger.w(TAG, `Failed to close Syncthing executable: ${JSON.stringify(err)}`);
-      }
-    }
-    return executablePath;
-  }
-
-  private async getBundledExecutablePath(): Promise<string> {
-    try {
-      const bundleInfo = await bundleManager.getBundleInfoForSelf(
-        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
-      );
-      const nativeLibraryPath = bundleInfo.appInfo.nativeLibraryPath;
-      if (nativeLibraryPath.length === 0) {
-        return '';
-      }
-      const executablePath = `${nativeLibraryPath}/libsyncthing_core.so`;
-      const stat = fileIo.statSync(executablePath);
-      if (stat.size > 0) {
-        Logger.i(TAG, `Using bundled Syncthing executable: ${executablePath}`);
-        return executablePath;
-      }
-    } catch (err) {
-      Logger.w(TAG, `Bundled Syncthing executable unavailable: ${JSON.stringify(err)}`);
-    }
-    return '';
+    const generated = Utils.generateApiKey();
+    await this.preferencesManager.putString(Constants.PREF_WEBUI_API_KEY, generated);
+    Logger.i(TAG, 'Generated new Syncthing API key');
+    return generated;
   }
 
   private readProcessLogTail(): string {

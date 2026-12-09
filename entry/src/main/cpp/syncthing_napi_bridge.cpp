@@ -7,8 +7,11 @@
 #include <napi/native_api.h>
 #include <dlfcn.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
+#include <cerrno>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -45,6 +48,26 @@ static void SetBridgeError(const std::string& msg) {
 static std::string GetBridgeError() {
     std::lock_guard<std::mutex> lock(g_errorMutex);
     return g_bridgeLastError;
+}
+
+/**
+ * Creates a directory (and parents) when it does not exist yet.
+ * Best-effort: failures are logged, never fatal, because the core can still
+ * run without a temp dir for many workloads.
+ */
+static void EnsureDirectory(const std::string& path) {
+    if (path.empty()) {
+        return;
+    }
+    if (mkdir(path.c_str(), 0700) == 0) {
+        OH_LOG_INFO(LOG_APP, "Created Syncthing temp dir: %{public}s", path.c_str());
+        return;
+    }
+    if (errno == EEXIST) {
+        return;
+    }
+    OH_LOG_ERROR(LOG_APP, "Failed to create Syncthing temp dir %{public}s: %{public}s",
+        path.c_str(), strerror(errno));
 }
 
 struct StartRequest {
@@ -141,6 +164,11 @@ static napi_value StartSyncthing(napi_env env, napi_callback_info info) {
     try {
         std::thread([request]() {
             std::string tmpDir = request.homeDir + "/tmp";
+            // The Go core writes temporary files (partial block files, temp
+            // indexes) under $TMPDIR. It does not create the directory itself,
+            // so prepare it here before setenv; otherwise syncs that need temp
+            // files fail with "no such file or directory".
+            EnsureDirectory(tmpDir);
             setenv("HOME", request.homeDir.c_str(), 1);
             setenv("TMPDIR", tmpDir.c_str(), 1);
             setenv("USER", "syncthing", 1);

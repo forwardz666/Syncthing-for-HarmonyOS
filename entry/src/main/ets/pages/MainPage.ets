@@ -117,9 +117,10 @@ struct MainPage {
           }
         })
         .onAxisEvent((event: AxisEvent) => {
-          if (event.hasAxis(AxisType.VERTICAL_AXIS) && event.getVerticalAxisValue() !== 0) {
-            // The per-tab handlers decide whether to consume the wheel event;
-            // Tabs itself must not perform any wheel-based switching.
+          // getVerticalAxisValue (API 17) keeps the project's minimum SDK low;
+          // hasAxis would require API 22. The per-tab handlers decide whether to
+          // consume the wheel event; Tabs itself must not wheel-switch.
+          if (event.getVerticalAxisValue() !== 0) {
           }
         })
         .onAnimationStart((index: number, targetIndex: number, event: TabsAnimationEvent) => {
@@ -319,7 +320,11 @@ struct MainPage {
       // Best-effort persist + install the picked dir as the fallback container
       // root (phone-class devices; no-op on the Environment path).
       await PublicFolderGrant.setPickerFallback(choice.uri, choice.path);
-      const recovered = await PublicFolderGrant.restoreFolders(api, this.deadPublicFolders, choice.path);
+      // Point each dead folder at its own subfolder inside the container. The
+      // container is re-derived (never doubled) so the user can pick either the
+      // parent directory or the container itself.
+      const container = PublicFolderGrant.getUnifiedSyncPath();
+      const recovered = await PublicFolderGrant.restoreFoldersToContainer(api, this.deadPublicFolders, container);
       Logger.i(TAG, `reauth: recovered ${recovered}/${this.deadPublicFolders.length}`);
       if (recovered > 0) {
         this.showToast(L10n.fmt('app.string.recovered_n_folders', recovered));

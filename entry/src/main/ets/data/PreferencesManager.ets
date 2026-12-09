@@ -102,8 +102,15 @@ export class PreferencesManager {
   async putBoolean(key: string, value: boolean): Promise<void> {
     try {
       const prefs = this.ensureInitialized();
+      const before = await this.has(key) ? await prefs.get(key, false) : undefined;
       await prefs.put(key, value);
       await prefs.flush();
+      if (key === Constants.PREF_START_SERVICE_ON_BOOT) {
+        // This flag drives "background sync". Log every write with a stack so the
+        // caller that silently resets it can be identified from hilog.
+        Logger.i(TAG, `PUT ${key}: ${String(before)} -> ${value}`);
+        Logger.i(TAG, `  stack: ${new Error().stack}`);
+      }
     } catch (err) {
       Logger.e(TAG, `Error putting boolean pref '${key}': ${JSON.stringify(err)}`);
     }
@@ -181,14 +188,6 @@ export class PreferencesManager {
       sleepIntervalMinutes: await this.getNumber(Constants.PREF_SLEEP_INTERVAL_MINUTES, 0),
       alwaysRunInBackground: await this.getBoolean(Constants.PREF_START_SERVICE_ON_BOOT, false),
     };
-  }
-
-  async getWebUiUsername(): Promise<string> {
-    return await this.getString(Constants.PREF_WEBUI_USERNAME, '');
-  }
-
-  async getWebUiPassword(): Promise<string> {
-    return await this.getString(Constants.PREF_WEBUI_PASSWORD, '');
   }
 
   async getAppTheme(): Promise<string> {

@@ -837,7 +837,7 @@ struct FolderDetailPage {
       }
       const share = new DeviceShareState();
       share.deviceId = id;
-      share.name = device.name;
+      share.name = device.name === undefined ? '' : device.name;
       if (this.currentFolder !== null) {
         const folderDevices = this.currentFolder.devices === undefined ? [] : this.currentFolder.devices;
         for (let j = 0; j < folderDevices.length; j++) {

@@ -3,6 +3,7 @@ import { Logger } from '../common/Logger';
 import { ServiceLocator, SERVICE_NAMES } from '../common/ServiceLocator';
 import { Constants } from '../service/Constants';
 import { SyncthingService } from '../service/SyncthingService';
+import { PreferencesManager } from '../data/PreferencesManager';
 import { L10n } from '../common/L10n';
 
 const TAG = 'WebGuiPage';
@@ -10,14 +11,27 @@ const TAG = 'WebGuiPage';
 @Entry
 @Component
 struct WebGuiPage {
-  controller: WebviewController = new webview.WebviewController();
+  controller: webview.WebviewController = new webview.WebviewController();
   @State isLoading: boolean = true;
   @State statusText: string = L10n.t('app.string.webgui_loading');
-  @State currentUrl: string = Constants.SYNCTHING_BASE_URL;
+  @State currentUrl: string = '';
+  @State apiKey: string = '';
 
-  aboutToAppear(): void {
+  async aboutToAppear(): Promise<void> {
     Logger.i(TAG, 'WebGuiPage appearing');
+    this.apiKey = await PreferencesManager.getInstance().getString(Constants.PREF_WEBUI_API_KEY, '');
+    // Load only after the key is known so the very first request already
+    // carries it; otherwise the GUI shows its login screen once and then
+    // needs a manual reload.
+    this.currentUrl = this.buildAuthenticatedUrl();
     this.ensureServiceRunning();
+  }
+
+  private buildAuthenticatedUrl(): string {
+    if (this.apiKey.length === 0) {
+      return Constants.SYNCTHING_BASE_URL;
+    }
+    return `${Constants.SYNCTHING_BASE_URL}/?apiKey=${encodeURIComponent(this.apiKey)}`;
   }
 
   build() {
@@ -82,7 +96,7 @@ struct WebGuiPage {
         .backgroundColor($r('app.color.background_secondary'))
       }
 
-      Web({ src: `${Constants.SYNCTHING_BASE_URL}`, controller: this.controller })
+      Web({ src: this.currentUrl, controller: this.controller })
         .width('100%')
         .layoutWeight(1)
         .javaScriptAccess(true)
@@ -95,7 +109,8 @@ struct WebGuiPage {
         .onPageBegin((event) => {
           Logger.d(TAG, `WebView page begin: ${event?.url}`);
           this.isLoading = true;
-          this.currentUrl = event?.url === undefined ? Constants.SYNCTHING_BASE_URL : event.url;
+          const url = event?.url;
+          this.currentUrl = url === undefined || url.length === 0 ? this.buildAuthenticatedUrl() : url;
           this.statusText = L10n.t('app.string.webgui_loading');
         })
         .onPageEnd((event) => {
@@ -127,7 +142,7 @@ struct WebGuiPage {
     try {
       this.isLoading = true;
       this.statusText = L10n.t('app.string.webgui_loading');
-      this.controller.loadUrl(Constants.SYNCTHING_BASE_URL);
+      this.controller.loadUrl(this.buildAuthenticatedUrl());
       this.controller.refresh();
     } catch (err) {
       Logger.e(TAG, `Failed to reload Web GUI: ${JSON.stringify(err)}`);
