@@ -1,3 +1,13 @@
+/**
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Copyright (c) 2026 forwardz666 and contributors.
+ * Syncthing for HarmonyOS is an independent port, not affiliated with or
+ * endorsed by the Syncthing project.
+ */
+
 import { pasteboard, deviceInfo } from '@kit.BasicServicesKit';
 import { Logger } from '../common/Logger';
 import { L10n } from '../common/L10n';

@@ -206,16 +206,23 @@ Only needed when modifying the embedded core/NAPI bridge:
 
 - `entry/src/main/ets/`: ArkTS UI, services, REST client and native wrapper.
 - `entry/src/main/cpp/`: Harmony NAPI bridge source.
-- `entry/src/main/libs/`, `entry/src/main/resources/rawfile/`: controlled prebuilt core/bridge artifacts.
+- `entry/src/main/libs/`: the controlled prebuilt Go core static library.
 - `build_syncthing_harmonyos.py`: build script to cross-compile the Syncthing Go core into a Harmony static library.
 - `Syncthing-for-HarmonyOS-v2.0.2-unsigned.hap`: the unsigned HAP attached to the GitHub Release (not checked into the repo, to keep the repository size reasonable).
 
 ## License
 
-This project is a **HarmonyOS Next migration effort** built around **Syncthing**.
+This project is licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [LICENSE](LICENSE) for the full text.
 
-- The embedded Syncthing core follows the upstream **Mozilla Public License 2.0 (MPL-2.0)**: [github.com/syncthing/syncthing](https://github.com/syncthing/syncthing). When redistributing source or binaries, the upstream Syncthing and Syncthing Android license obligations and copyright notices must be preserved.
-- Syncthing Android (workflow/UI/translation reference) is also MPL-2.0.
-- **This migration repo ships no standalone LICENSE file of its own:** new ArkTS UI, Harmony NAPI bridge, background keep-alive and i18n code are treated under the same MPL-2.0-style licensing as upstream Syncthing until the maintainer explicitly publishes an independent license statement.
-- **Third-party copyright ownership:** the predecessor baseline (xinjinshao), GitCode Wiki (lycodestore1) and ClashBox (xiaobaigroup) code/docs are owned by their respective authors; verify their licenses before use. The maintainer retains the relevant copyright on the new content in this repo, with the specifics deferred until an independent LICENSE file is added.
-- No third-party native/front-end runtime dependencies; `oh-package` only contains unit-test dev dependencies `@ohos/hypium` (1.0.24) and `@ohos/hamock` (1.0.0), both from the official OpenHarmony ohpm repository.
+The repository combines works from several origins:
+
+| Component | Origin | License |
+|---|---|---|
+| Embedded Go Syncthing core | `github.com/syncthing/syncthing` | MPL-2.0 |
+| Original code in this repository (ArkTS UI, NAPI bridge, background sync, i18n, diagnostics) | Copyright (c) 2026 forwardz666 and contributors | MPL-2.0 |
+| Files migrated from the predecessor project (`ARCHITECTURE.md`, `MODULE_DESIGN.md`, CMake/NAPI scaffolding, etc.) | `github.com/xinjinshao/SyncthingHarmonyOSNext` | **That repository declares no license**, so its copyright stays with its author and is NOT covered by the MPL-2.0 grant above; obtain permission before reusing those files elsewhere |
+| UI/workflow patterns and Chinese term translations | `github.com/syncthing/syncthing-android` | MPL-2.0 |
+
+> "Syncthing" is a trademark of the Syncthing contributors. This project is an independent port and is not affiliated with or endorsed by the Syncthing project.
+
+When redistributing this repository, keep [LICENSE](LICENSE) and the copyright notices of each origin.

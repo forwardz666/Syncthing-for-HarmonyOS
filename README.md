@@ -140,9 +140,17 @@ devecocli build --product default --build-mode debug
 
 ## 许可证
 
-本项目是一个基于 **Syncthing** 构建的 **HarmonyOS 移植工程**。
+本项目采用 **Mozilla Public License 2.0（MPL-2.0）**，全文见 [LICENSE](LICENSE)。
 
-- 内嵌的 Syncthing 核心遵循上游 **Mozilla Public License 2.0（MPL-2.0）**。重新分发源码或二进制时，必须保留上游的许可证义务与版权声明。
-- 本仓库新增的 ArkTS UI、Harmony NAPI 桥接、后台同步、i18n 等代码按 MPL-2.0 对待，直至补充独立的许可证声明。
-- 先行项目与第三方文档/资源的版权归其各自作者所有，使用前请确认其授权条款。
-- 运行时无第三方原生/前端依赖；`oh-package` 仅含测试用开发依赖。
+项目包含多个来源，各自适用的条款如下：
+
+| 组成 | 来源 | 许可 |
+|---|---|---|
+| 内嵌 Go Syncthing 核心 | `github.com/syncthing/syncthing` | MPL-2.0 |
+| 本仓库原创代码（ArkTS UI、NAPI 桥接、后台同步、i18n、诊断等） | Copyright (c) 2026 forwardz666 and contributors | MPL-2.0 |
+| 部分迁移自先行项目的文件（`ARCHITECTURE.md`、`MODULE_DESIGN.md`、CMake/NAPI 脚手架等） | `github.com/xinjinshao/SyncthingHarmonyOSNext` | **该项目未声明许可证**，版权归其作者，不在本仓库 MPL-2.0 授权范围内；如需在他处使用，请向其作者确认 |
+| UI 工作流与中文术语参考 | `github.com/syncthing/syncthing-android` | MPL-2.0 |
+
+> 「Syncthing」是 Syncthing 贡献者的商标。本项目为独立移植，与 Syncthing 官方项目无隶属或背书关系。
+
+再分发本仓库时，请保留 [LICENSE](LICENSE) 及各来源的版权声明。
