@@ -140,7 +140,7 @@ devecocli build --product default --build-mode debug
 
 ## 许可证
 
-本项目采用 **Mozilla Public License 2.0（MPL-2.0）**，全文见 [LICENSE](LICENSE)。
+本项目采用 **Mozilla Public License 2.0（MPL-2.0）**，全文见 [LICENSE](LICENSE)，来源与版权归属见 [NOTICE](NOTICE.md)。
 
 项目包含多个来源，各自适用的条款如下：
 
@@ -153,4 +153,4 @@ devecocli build --product default --build-mode debug
 
 > 「Syncthing」是 Syncthing 贡献者的商标。本项目为独立移植，与 Syncthing 官方项目无隶属或背书关系。
 
-再分发本仓库时，请保留 [LICENSE](LICENSE) 及各来源的版权声明。
+再分发本仓库时，请保留 [LICENSE](LICENSE)、[NOTICE](NOTICE.md) 及各来源的版权声明。

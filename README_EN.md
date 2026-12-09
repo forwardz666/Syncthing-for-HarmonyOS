@@ -212,7 +212,7 @@ Only needed when modifying the embedded core/NAPI bridge:
 
 ## License
 
-This project is licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [LICENSE](LICENSE) for the full text.
+This project is licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [LICENSE](LICENSE) for the full text and [NOTICE](NOTICE.md) for attribution.
 
 The repository combines works from several origins:
 
@@ -225,4 +225,4 @@ The repository combines works from several origins:
 
 > "Syncthing" is a trademark of the Syncthing contributors. This project is an independent port and is not affiliated with or endorsed by the Syncthing project.
 
-When redistributing this repository, keep [LICENSE](LICENSE) and the copyright notices of each origin.
+When redistributing this repository, keep [LICENSE](LICENSE), [NOTICE](NOTICE.md) and the copyright notices of each origin.
